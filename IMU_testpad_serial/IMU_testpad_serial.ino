@@ -25,6 +25,10 @@ const uint8_t MAX_LEPES = 8;              // ennyi a max ami elfer egy parancsso
 const uint32_t TICK_MS = 20;                 // vezerlesi ciklus: 50 Hz
 const float SEBESSEG_FOK_MP = 10.0f;         // max. szogsebesseg [fok/s]
 
+const float    KESZ_TOLERANCIA_FOK = 2.0f;                   // buffer amikor meg "odaert"
+const uint32_t KESZ_IDOTUL_MS      = 2000;                   // ennyi ideig varunk az odaerkezesre
+const uint16_t KESZ_IDOTUL_TICK    = KESZ_IDOTUL_MS / TICK_MS;
+
 // ===================== TENGELYEK =============================================
 // Allando adatok tengelyenkent
 struct TengelyKonfig {
@@ -59,6 +63,9 @@ struct TengelyAllapot {
 };
 
 TengelyAllapot allapot[TENGELY_DB];
+
+bool     nullazva[TENGELY_DB];   // volt-e ZERO parancs
+uint16_t varTick[TENGELY_DB];    // hany tick ota nem er oda
 
 // ===================== VALTOZOK ==============================================
 char parancsPuffer[PARANCS_PUFFER_MERET];
@@ -199,6 +206,62 @@ float mertSzog(uint8_t i, uint16_t nyers, float nullaFok) {
 }
 
 
+// AS5600 fuggvenyek:
+// A multiplexer adott csatornajat kapcsolja be (a tobbi kikapcsol).
+void muxValaszt(uint8_t csatorna) {
+  Wire.beginTransmission(I2C_CIM_MUX);
+  Wire.write((uint8_t)(1 << csatorna));
+  Wire.endTransmission();
+}
+
+// AS5600 nyers szog (0..4095). Igaz, ha az olvasas sikerult.
+bool enkoderOlvas(uint8_t i, uint16_t& nyers) {
+  muxValaszt(TENGELY[i].muxCsatorna);
+  Wire.beginTransmission(I2C_CIM_AS5600);
+  Wire.write((uint8_t)0x0C);                         
+  if (Wire.endTransmission(false) != 0) return false;
+  if (Wire.requestFrom((int)I2C_CIM_AS5600, 2) != 2) return false;
+  uint8_t fel = Wire.read();
+  uint8_t al  = Wire.read();
+  nyers = ((uint16_t)(fel & 0x0F) << 8) | al;
+  return true;
+}
+
+// Magnes allapot: 0 = rendben, 1 = nincs, 2 = tul gyenge, 3 = tul eros, -1 = olvasasi hiba
+int8_t enkoderMagnes(uint8_t i) {
+  muxValaszt(TENGELY[i].muxCsatorna);
+  Wire.beginTransmission(I2C_CIM_AS5600);
+  Wire.write((uint8_t)0x0B);                         // STATUS regiszter
+  if (Wire.endTransmission(false) != 0) return -1;
+  if (Wire.requestFrom((int)I2C_CIM_AS5600, 1) != 1) return -1;
+  uint8_t st = Wire.read();
+  if (!(st & 0x20)) return 1;                        // MD: nincs magnes
+  if (st & 0x10)    return 2;                        // ML: tul gyenge
+  if (st & 0x08)    return 3;                        // MH: tul eros
+  return 0;
+}
+
+const char* magnesSzoveg(int8_t m) {
+  switch (m) {
+    case 0:  return "OK";
+    case 1:  return "NINCS";
+    case 2:  return "GYENGE";
+    case 3:  return "EROS";
+    default: return "HIBA";
+  }
+}
+
+// Mind a harom enkodert beolvassa es frissiti a mert szogeket.
+void enkoderekFrissit() {
+  for (uint8_t i = 0; i < TENGELY_DB; i++) {
+    uint16_t nyers;
+    allapot[i].mertErvenyes = enkoderOlvas(i, nyers);
+    if (allapot[i].mertErvenyes)
+      allapot[i].mert = mertSzog(i, nyers, allapot[i].nullaFok);
+  }
+}
+
+
 //Fix utemu ciklus delay() nelkul:
 // Minden tengely kiadott poziciojat egy lepessel kozelitjuk a celhoz.
 void kiadottLeptet(float dt) {
@@ -223,10 +286,28 @@ bool mozog() {
 
 
 
-// Kesz-e a tengely? Hardveren itt kerul be az enkoderes megerosites is.
+// Kesz-e a tengely? Enkoderes megerosites is.
 bool tengelyKesz(uint8_t i) {
-  return fabsf(allapot[i].cel - allapot[i].kiadott) <= 0.001f;
+  if (fabsf(allapot[i].cel - allapot[i].kiadott) > 0.001f) return false;
+  if (!nullazva[i]) return true;
+  return allapot[i].mertErvenyes &&
+         fabsf(allapot[i].cel - allapot[i].mert) <= KESZ_TOLERANCIA_FOK;
 }
+
+// Ha a kiadott mar elerte a celt, de az enkoder nem erositi meg, szamoljuk az idot.
+void idotullEllenoriz() {
+  for (uint8_t i = 0; i < TENGELY_DB; i++) {
+    bool kiadottKesz = fabsf(allapot[i].cel - allapot[i].kiadott) <= 0.001f;
+    bool varunk = (gepAllapot == GepAllapot::MOVING) && kiadottKesz && !tengelyKesz(i);
+    if (!varunk) { varTick[i] = 0; continue; }
+    if (++varTick[i] >= KESZ_IDOTUL_TICK) {
+      Serial.printf("NEM ERTE EL: %c\n", TENGELY[i].nev);
+      hibaAllapotba();
+      return;
+    }
+  }
+}
+
 
 // Egy lepes celjanak beallitasa (DEG: hozzaad, ADEG: felulir).
 void celBeallit(const Lepes& lepes) {
@@ -309,6 +390,9 @@ void ciklus() {
   kiadottLeptet(TICK_MS / 1000.0f);
   for (uint8_t i = 0; i < TENGELY_DB; i++) 
     servoKiad(i);
+  
+  enkoderekFrissit();
+  idotullEllenoriz();
 
   bool mozgas = mozog();
   if (mozgas) {
@@ -332,7 +416,7 @@ void kiadottKiir() {
 // ===================== PARANCSOK ============================================
 void parancsHelp() {
   Serial.println("Mozgas: AXIS <X|Y|Z> (A)DEG <szog>, AXIS ..., <SEC|PAR>");
-  Serial.println("Egyeb:  HOME  READ  STOP  RESET  HELP  SCAN");
+  Serial.println("Egyeb:  HOME  ZERO  READ  STOP  RESET  HELP");
 }
 
 // HOME: minden tengely a 0 poziciora (ADEG 0), egyszerre.
@@ -355,7 +439,17 @@ void parancsStop() {
   Serial.println("OK STOP");
 }
 
-void parancsRead(){}
+void parancsRead() {
+  enkoderekFrissit();
+  for (uint8_t i = 0; i < TENGELY_DB; i++) {
+    int8_t m = enkoderMagnes(i);
+    if (allapot[i].mertErvenyes)
+      Serial.printf("%c mert=%.1f kiadott=%.1f magnes=%s\n",
+                    TENGELY[i].nev, allapot[i].mert, allapot[i].kiadott, magnesSzoveg(m));
+    else
+      Serial.printf("%c nincs enkoder valasz\n", TENGELY[i].nev);
+  }
+}
 
 // RESET: kilepes a FAULT allapotbol.
 void parancsReset() {
@@ -367,6 +461,19 @@ void parancsReset() {
   digitalWrite(PIN_OE, LOW);                        // kimenetek engedelyezese
   gepAllapot = GepAllapot::IDLE;
   Serial.println("OK RESET");
+}
+
+// ZERO: a jelenlegi fizikai allas lesz a 0 (HOME utan, megallt gimbalnal add ki).
+void parancsZero() {
+  if (gepAllapot == GepAllapot::FAULT) return;
+  for (uint8_t i = 0; i < TENGELY_DB; i++) {
+    uint16_t nyers;
+    if (enkoderOlvas(i, nyers)) {
+      allapot[i].nullaFok = enkoderFok(nyers);
+      nullazva[i] = true;
+    }
+  }
+  Serial.println("OK ZERO");
 }
 
 
@@ -425,6 +532,8 @@ void feldolgozSor(char* sor) {
   else if (egyezik(sor, "RESET"))   parancsReset();
   else if (egyezik(sor, "FAULT"))   hibaAllapotba();
   else if (egyezik(sor, "SCAN"))    i2cScan();
+  else if (egyezik(sor, "READ"))    parancsRead();
+  else if (egyezik(sor, "ZERO"))    parancsZero();
 }
 
 // Nem blokkolo sorolvaso. Csak azt dolgozza fel amit epp beirtunk a konzolba. A feldolgozashoz nem varja meg hogy a teljes parancsot beirjuk, karakterenkent kezdi feltolteni a puffert.
