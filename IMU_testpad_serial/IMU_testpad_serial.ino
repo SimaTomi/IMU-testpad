@@ -5,17 +5,18 @@
 //    HOME, READ, STOP, RESET, HELP
 
 #include <Wire.h>
+#include <Adafruit_PWMServoDriver.h>
 
-
-const int8_t PIN_SDA   = -1;   // I2C adat
-const int8_t PIN_SCL   = -1;   // I2C orajel
-const int8_t PIN_ESTOP = -1;   // veszleallito gomb
-const int8_t PIN_OE    = -1;   // servo driver kimenet-engedelyezes
+const int8_t PIN_SDA   = 21;   // I2C adat
+const int8_t PIN_SCL   = 22;   // I2C orajel
+const int8_t PIN_ESTOP = 27;   // veszleallito gomb (E-STOP)
+const int8_t PIN_OE    = 25;   // servo driver kimenet-engedelyezes (OE)
 
 const uint8_t I2C_CIM_PCA9685 = 0x40; // servo driver
-const uint8_t I2C_CIM_MUX     = 0x70; // I2C multiplexer
+const uint8_t I2C_CIM_MUX     = 0x71; // I2C multiplexer (A0 = 3,3 V)
 const uint8_t I2C_CIM_AS5600  = 0x36; // magneses enkoder
 
+Adafruit_PWMServoDriver pwm(I2C_CIM_PCA9685, Wire);
 
 const uint8_t TENGELY_DB = 3;
 const uint8_t PARANCS_PUFFER_MERET = 128; // ennyi karakter fer ki 1 sorba
@@ -43,9 +44,9 @@ struct TengelyKonfig {
 
 const TengelyKonfig TENGELY[TENGELY_DB] = {
   //  nev  tartomany home   min    max   servoIr encIr  mux  pca  usMin usMax
-  { 'X',  180,       90,   -85,    85,   +1,     +1,   -1,  -1,  500, 2500 },
-  { 'Y',  180,       90,   -85,    85,   +1,     +1,   -1,  -1,  500, 2500 },
-  { 'Z',  270,      135,  -130,   130,   +1,     +1,   -1,  -1,  500, 2500 }
+  { 'X',  180,       90,   -85,    85,   +1,     +1,    0,   0,  500, 2500 },
+  { 'Y',  180,       90,   -85,    85,   +1,     +1,    1,   1,  500, 2500 },
+  { 'Z',  270,      135,  -130,   130,   +1,     +1,    2,   2,  500, 2500 }
 };
 
 // Valtozo adatok tengelyenkent.
@@ -152,6 +153,33 @@ uint16_t impulzusUs(uint8_t i, float servoFok) {
   float us = t.impulzusMinUs + (t.impulzusMaxUs - t.impulzusMinUs) * servoFok / t.tartomanyFok;
   return (uint16_t)(us + 0.5f);                  // kerekites
 }
+
+
+// A tengely kiadott poziciojat servo impulzussa alakitja es kiadja a PCA9685-nek.
+void servoKiad(uint8_t i) {
+  float poz = constrain(allapot[i].kiadott, TENGELY[i].minFok, TENGELY[i].maxFok);
+  float szog = servoSzog(i, poz);
+  szog = constrain(szog, 0.0f, TENGELY[i].tartomanyFok);
+  pwm.writeMicroseconds(TENGELY[i].pcaCsatorna, impulzusUs(i, szog));
+}
+
+// Teszt: kiirja, melyik I2C cimen van eszkoz.
+void i2cScan() {
+  Serial.println("I2C scan:");
+  for (uint8_t cim = 1; cim < 127; cim++) {
+    Wire.beginTransmission(cim);
+    if (Wire.endTransmission() == 0) Serial.printf("  0x%02X\n", cim);
+  }
+}
+
+// E-stop figyeles: HIGH = megnyomva (vagy szakadas).
+void estopEllenoriz() {
+  if (digitalRead(PIN_ESTOP) == HIGH && gepAllapot != GepAllapot::FAULT) {
+    Serial.println("ESTOP");
+    hibaAllapotba();
+  }
+}
+
 
 // AS5600 nyers ertek (0..4095) -> fok (0..360)
 float enkoderFok(uint16_t nyers) {
@@ -265,6 +293,7 @@ void feladatIndit(const Lepes* lepesek, uint8_t db, Mod mod) {
 
 // A hardveres e-stop (PIN_ESTOP) vagy egy hiba ezt fogja hivni.
 void hibaAllapotba() {
+  digitalWrite(PIN_OE, HIGH);                       // kimenetek tiltasa
   for (uint8_t i = 0; i < TENGELY_DB; i++) allapot[i].cel = allapot[i].kiadott;
   gepAllapot = GepAllapot::FAULT;
   Serial.println("FAULT");
@@ -278,6 +307,8 @@ void ciklus() {
   static bool mozgottKorabban = false;       // IDEIGLENES kiiras
 
   kiadottLeptet(TICK_MS / 1000.0f);
+  for (uint8_t i = 0; i < TENGELY_DB; i++) 
+    servoKiad(i);
 
   bool mozgas = mozog();
   if (mozgas) {
@@ -301,7 +332,7 @@ void kiadottKiir() {
 // ===================== PARANCSOK ============================================
 void parancsHelp() {
   Serial.println("Mozgas: AXIS <X|Y|Z> (A)DEG <szog>, AXIS ..., <SEC|PAR>");
-  Serial.println("Egyeb:  HOME  READ  STOP  RESET  HELP");
+  Serial.println("Egyeb:  HOME  READ  STOP  RESET  HELP  SCAN");
 }
 
 // HOME: minden tengely a 0 poziciora (ADEG 0), egyszerre.
@@ -328,10 +359,14 @@ void parancsRead(){}
 
 // RESET: kilepes a FAULT allapotbol.
 void parancsReset() {
-  if (gepAllapot == GepAllapot::FAULT) {
-    gepAllapot = GepAllapot::IDLE;
-    Serial.println("OK RESET");
+  if (gepAllapot != GepAllapot::FAULT) return;
+  if (digitalRead(PIN_ESTOP) == HIGH) {
+    Serial.println("ESTOP MEG AKTIV");
+    return;
   }
+  digitalWrite(PIN_OE, LOW);                        // kimenetek engedelyezese
+  gepAllapot = GepAllapot::IDLE;
+  Serial.println("OK RESET");
 }
 
 
@@ -389,6 +424,7 @@ void feldolgozSor(char* sor) {
   else if (egyezik(sor, "STOP"))    parancsStop();
   else if (egyezik(sor, "RESET"))   parancsReset();
   else if (egyezik(sor, "FAULT"))   hibaAllapotba();
+  else if (egyezik(sor, "SCAN"))    i2cScan();
 }
 
 // Nem blokkolo sorolvaso. Csak azt dolgozza fel amit epp beirtunk a konzolba. A feldolgozashoz nem varja meg hogy a teljes parancsot beirjuk, karakterenkent kezdi feltolteni a puffert.
@@ -423,13 +459,42 @@ void sorolvaso() {
 
 
 void setup() {
-  // put your setup code here, to run once:
+  // 1. Kimenetek tiltva, amig minden be nincs allitva.
+  pinMode(PIN_OE, OUTPUT);
+  digitalWrite(PIN_OE, HIGH);
+  pinMode(PIN_ESTOP, INPUT_PULLUP);
+
   Serial.begin(115200);
-  delay(500); 
+  delay(500);
+
+  // 2. I2C es servo driver.
+  Wire.begin(PIN_SDA, PIN_SCL);
+  pwm.begin();                       
+  Wire.setClock(400000);
+  pwm.setOscillatorFrequency(27000000);
+  pwm.setPWMFreq(50);
+
+  // 3. Kezdoallapot: minden tengely a HOME-on, az impulzusok mar ki vannak irva.
+  for (uint8_t i = 0; i < TENGELY_DB; i++) {
+    allapot[i].kiadott = 0.0f;
+    allapot[i].cel = 0.0f;
+    allapot[i].mert = 0.0f;
+    allapot[i].mertErvenyes = false;
+    servoKiad(i);
+  }
+
+  // 4. Kimenetek engedelyezese, ha az e-stop nincs aktiv.
+  if (digitalRead(PIN_ESTOP) == HIGH) {
+    Serial.println("ESTOP AKTIV - RESET elott oldd fel");
+    gepAllapot = GepAllapot::FAULT;
+  } else {
+    digitalWrite(PIN_OE, LOW);
+  }
+  Serial.println("KESZ. HELP a parancsokhoz.");
 }
 
 void loop() {
-  // put your main code here, to run repeatedly:
+  estopEllenoriz();
   sorolvaso();
 
   if (millis() - utolsoTick >= TICK_MS) {
