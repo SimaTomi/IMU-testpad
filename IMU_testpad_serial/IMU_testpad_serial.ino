@@ -2,7 +2,7 @@
 //  Tervezett parancsok:
 //    AXIS Y DEG 30, AXIS Z DEG 50, SEC     (sorban)
 //    AXIS Z ADEG 60, AXIS X DEG -10, PAR    (egyszerre)
-//    HOME, READ, STOP, RESET, HELP
+//    HOME, READ, STOP, RESET, HELP, ZERO
 
 #include <Wire.h>
 #include <Adafruit_PWMServoDriver.h>
