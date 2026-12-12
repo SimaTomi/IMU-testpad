@@ -1,130 +1,159 @@
-// MG995 servo teszt PCA9685-tel - kulon teszt sketch
+// MG995 szervo teszt a PCA9685-tel - kulon teszt sketch, egyetlen szervohoz
+//
+// Parancsok (egy sor = egy parancs, kisbetuvel is jo):
+//   P 1500    impulzusszelesseg megadasa [us] (500..2500)
+//   A 90      szog megadasa [fok] (0..180, nevleges)
+//   SWEEP     lassu oda-vissza mozgas 500..2500 us kozott (barmilyen parancs leallitja)
+//   CH 1      PCA9685 csatorna valasztasa (0..15)
+//   OFF       a jel kikapcsolasa (a szervo elenged)
+//   HELP      sugo
+//
+// A program harom reszbol all:
+//   1. ELOKESZITES      - konstansok, valtozok, setup()
+//   2. SOROS PARANCSOK  - a sor beolvasasa es ertelmezese
+//   3. VEGREHAJTAS      - az impulzus kiadasa, sweep
+// A vegen a loop() koti ossze a reszeket.
+
 #include <Wire.h>
 #include <Adafruit_PWMServoDriver.h>
 
-// ---- Beallitasok ----
-const uint8_t PCA_ADDR   = 0x40;
-const int     SDA_PIN    = 21;
-const int     SCL_PIN    = 22;
-const float   OSC_FREQ   = 27000000;  // PCA9685 belso oszcillator (kalibralhato)
-const float   SERVO_FREQ = 50;        // Hz -> 20 ms periodus
+// =============================================================================
+// 1. ELOKESZITES
+// =============================================================================
 
-const int HARD_MIN = 500;    // ezen kivul semmikepp
-const int HARD_MAX = 2500;
-const int CAL_0    = 500;    // nevleges: 0 fok
-const int CAL_180  = 2500;   // nevleges: 180 fok
+const int PIN_SDA     = 21;
+const int PIN_SCL     = 22;
+const int CIM_PCA9685 = 0x40;
 
-int pulseMin = 500;         // szoftveres hatarok, ovatos kezdes
-int pulseMax = 2500;
+const int IMPULZUS_MIN = 500;    // [us] nevlegesen 0 fok
+const int IMPULZUS_MAX = 2500;   // [us] nevlegesen 180 fok
 
-const int SWEEP_STEP_US = 5;   // sweep lepes
-const int SWEEP_DT_MS   = 20;  // sweep lepesido
+const int SWEEP_LEPES_US = 5;    // sweep: ennyi us-ot lep...
+const int SWEEP_UTEM_MS  = 20;   // ...ennyi ms-onkent
 
-uint8_t channel   = 0;
-int     currentUs = 1500;
-bool    sweeping  = false;
-int     sweepDir  = 1;
-unsigned long lastSweep = 0;
+int  csatorna  = 0;              // melyik PCA9685 kimeneten van a szervo
+int  impulzus  = 1500;           // az utoljara kiadott impulzus [us]
+bool sweepFut  = false;          // fut-e a sweep
+int  sweepIrany = 1;             // +1 = felfele, -1 = lefele
+unsigned long utolsoSweep = 0;
 
-Adafruit_PWMServoDriver pca(PCA_ADDR);
-
-void writeUs(int us) {
-  us = constrain(us, pulseMin, pulseMax);
-  currentUs = us;
-  pca.writeMicroseconds(channel, us);
-  Serial.printf("CH%d -> %d us\n", channel, us);
-}
-
-void servoOff() {
-  pca.setPWM(channel, 0, 4096);   // teljesen kikapcsolt kimenet
-  Serial.printf("CH%d OFF\n", channel);
-}
-
-void printHelp() {
-  Serial.println("Parancsok:");
-  Serial.println("  P <us>      impulzus (pl. P 1500)");
-  Serial.println("  A <fok>     szog 0..180 (nevleges)");
-  Serial.println("  + / -       +-10 us lepes (+50, -50 is jo)");
-  Serial.println("  MIN <us>    also hatar");
-  Serial.println("  MAX <us>    felso hatar");
-  Serial.println("  SWEEP       lassu oda-vissza MIN..MAX");
-  Serial.println("  CH <n>      csatorna 0..15");
-  Serial.println("  OFF         jel ki");
-  Serial.printf("Hatarok: %d..%d us, csatorna: %d\n", pulseMin, pulseMax, channel);
-}
-
-void handleLine(String line) {
-  line.trim();
-  line.toUpperCase();
-  if (line.length() == 0) return;
-
-  sweeping = false;  // barmilyen parancs megallitja a sweepet
-
-  // + / - lepkedes
-  if (line.startsWith("+") || line.startsWith("-")) {
-    int step = abs(line.substring(1).toInt());
-    if (step == 0) step = 10;
-    writeUs(currentUs + (line[0] == '+' ? step : -step));
-    return;
-  }
-
-  int sp = line.indexOf(' ');
-  String cmd = (sp < 0) ? line : line.substring(0, sp);
-  int val    = (sp < 0) ? 0    : line.substring(sp + 1).toInt();
-
-  if (cmd == "P") {
-    writeUs(val);
-  } else if (cmd == "A") {
-    writeUs(map(val, 0, 180, CAL_0, CAL_180));
-  } else if (cmd == "MIN") {
-    pulseMin = constrain(val, HARD_MIN, HARD_MAX);
-    Serial.printf("MIN = %d us\n", pulseMin);
-  } else if (cmd == "MAX") {
-    pulseMax = constrain(val, HARD_MIN, HARD_MAX);
-    Serial.printf("MAX = %d us\n", pulseMax);
-  } else if (cmd == "SWEEP") {
-    sweeping = true;
-    Serial.println("SWEEP indul (barmilyen parancs megallitja)");
-  } else if (cmd == "CH") {
-    channel = constrain(val, 0, 15);
-    Serial.printf("Csatorna: %d\n", channel);
-  } else if (cmd == "OFF") {
-    servoOff();
-  } else {
-    printHelp();
-  }
-}
+Adafruit_PWMServoDriver pwm = Adafruit_PWMServoDriver(CIM_PCA9685);
 
 void setup() {
   Serial.begin(115200);
+  Serial.setTimeout(50);
   delay(500);
-  Wire.begin(SDA_PIN, SCL_PIN);
 
-  Wire.beginTransmission(PCA_ADDR);
+  Wire.begin(PIN_SDA, PIN_SCL);
+
+  // Bekotes ellenorzese: valaszol-e a PCA9685?
+  Wire.beginTransmission(CIM_PCA9685);
   if (Wire.endTransmission() == 0) Serial.println("PCA9685 OK");
   else                             Serial.println("PCA9685 NEM VALASZOL - nezd meg a bekotest!");
 
-  pca.begin();
-  pca.setOscillatorFrequency(OSC_FREQ);
-  pca.setPWMFreq(SERVO_FREQ);
-  delay(10);
+  pwm.begin();
+  pwm.setOscillatorFrequency(27000000);
+  pwm.setPWMFreq(50);
 
-  // indulaskor nincs jel -> a servo nem mozdul
-  for (uint8_t ch = 0; ch < 16; ch++) pca.setPWM(ch, 0, 4096);
+  // Indulaskor nincs jel, igy a szervo nem mozdul meg.
+  for (int ch = 0; ch < 16; ch++) pwm.setPWM(ch, 0, 4096);
 
-  printHelp();
+  parancsHelp();
 }
 
-void loop() {
-  if (Serial.available()) {
-    handleLine(Serial.readStringUntil('\n'));
+// =============================================================================
+// 2. PARANCSOK: beolvasas es ertelmezes
+// =============================================================================
+
+// Beolvas egy sort es meghivja a hozza tartozo fuggvenyt.
+void sorFeldolgoz() {
+  String sor = Serial.readStringUntil('\n');
+  sor.trim();
+  sor.toUpperCase();
+  if (sor.length() == 0) return;
+
+  sweepFut = false;                    // barmilyen parancs leallitja a sweepet
+
+  // A sor szetvagasa parancsra es ertekre, pl. "P 1500" -> "P" es 1500
+  String parancs = sor;
+  int ertek = 0;
+  int szokoz = sor.indexOf(' ');
+  if (szokoz != -1) {
+    parancs = sor.substring(0, szokoz);
+    ertek = sor.substring(szokoz + 1).toInt();
   }
 
-  if (sweeping && millis() - lastSweep >= SWEEP_DT_MS) {
-    lastSweep = millis();
-    int next = currentUs + sweepDir * SWEEP_STEP_US;
-    if (next >= pulseMax || next <= pulseMin) sweepDir = -sweepDir;
-    currentUs = constrain(next, pulseMin, pulseMax);
-    pca.writeMicroseconds(channel, currentUs);   // sweep kozben nem irunk ki semmit
+  if (parancs == "P")          impulzusKiad(ertek);
+  else if (parancs == "A")     impulzusKiad(map(ertek, 0, 180, IMPULZUS_MIN, IMPULZUS_MAX));
+  else if (parancs == "SWEEP") parancsSweep();
+  else if (parancs == "CH")    parancsCsatorna(ertek);
+  else if (parancs == "OFF")   parancsOff();
+  else                         parancsHelp();
+}
+
+// =============================================================================
+// 3. VEGREHAJTAS: az impulzus kiadasa
+// =============================================================================
+
+// Impulzus kiadasa a szervonak, a megengedett tartomanyon belul.
+void impulzusKiad(int us) {
+  impulzus = constrain(us, IMPULZUS_MIN, IMPULZUS_MAX);
+  pwm.writeMicroseconds(csatorna, impulzus);
+  Serial.print("CH");
+  Serial.print(csatorna);
+  Serial.print(" -> ");
+  Serial.print(impulzus);
+  Serial.println(" us");
+}
+
+void parancsSweep() {
+  sweepFut = true;
+  Serial.println("SWEEP indul (barmilyen parancs leallitja)");
+}
+
+void parancsCsatorna(int ch) {
+  csatorna = constrain(ch, 0, 15);
+  Serial.print("Csatorna: ");
+  Serial.println(csatorna);
+}
+
+// A jel teljes kikapcsolasa: a szervo nem tart nyomatekot.
+void parancsOff() {
+  pwm.setPWM(csatorna, 0, 4096);
+  Serial.print("CH");
+  Serial.print(csatorna);
+  Serial.println(" OFF");
+}
+
+void parancsHelp() {
+  Serial.println("Parancsok:  P <us>   A <fok>   SWEEP   CH <n>   OFF   HELP");
+  Serial.print("Csatorna: ");
+  Serial.println(csatorna);
+}
+
+// SWEEP_UTEM_MS-onkent egy lepes oda-vissza a ket hatar kozott
+void sweepUtem() {
+  impulzus = impulzus + sweepIrany * SWEEP_LEPES_US;
+  if (impulzus >= IMPULZUS_MAX) {
+    impulzus = IMPULZUS_MAX;
+    sweepIrany = -1;
+  }
+  if (impulzus <= IMPULZUS_MIN) {
+    impulzus = IMPULZUS_MIN;
+    sweepIrany = 1;
+  }
+  pwm.writeMicroseconds(csatorna, impulzus);
+}
+
+// =============================================================================
+// FOCIKLUS:
+// =============================================================================
+
+void loop() {
+  if (Serial.available() > 0) sorFeldolgoz();               // 2. resz
+
+  if (sweepFut && millis() - utolsoSweep >= SWEEP_UTEM_MS) { // 3. resz
+    utolsoSweep = millis();
+    sweepUtem();
   }
 }
