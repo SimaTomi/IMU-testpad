@@ -1,5 +1,3 @@
-// MG995 szervo teszt a PCA9685-tel - kulon teszt sketch, egyetlen szervohoz
-//
 // Parancsok (egy sor = egy parancs, kisbetuvel is jo):
 //   P 1500    impulzusszelesseg megadasa [us] (500..2500)
 //   A 90      szog megadasa [fok] (0..180, nevleges)
@@ -7,12 +5,6 @@
 //   CH 1      PCA9685 csatorna valasztasa (0..15)
 //   OFF       a jel kikapcsolasa (a szervo elenged)
 //   HELP      sugo
-//
-// A program harom reszbol all:
-//   1. ELOKESZITES      - konstansok, valtozok, setup()
-//   2. SOROS PARANCSOK  - a sor beolvasasa es ertelmezese
-//   3. VEGREHAJTAS      - az impulzus kiadasa, sweep
-// A vegen a loop() koti ossze a reszeket.
 
 #include <Wire.h>
 #include <Adafruit_PWMServoDriver.h>
@@ -150,9 +142,9 @@ void sweepUtem() {
 // =============================================================================
 
 void loop() {
-  if (Serial.available() > 0) sorFeldolgoz();               // 2. resz
+  if (Serial.available() > 0) sorFeldolgoz();               
 
-  if (sweepFut && millis() - utolsoSweep >= SWEEP_UTEM_MS) { // 3. resz
+  if (sweepFut && millis() - utolsoSweep >= SWEEP_UTEM_MS) {
     utolsoSweep = millis();
     sweepUtem();
   }
