@@ -1,6 +1,4 @@
-// IMU tesztpad - 2 tengelyes vezerles a soros konzolrol (X, Y)
-//
-// Parancsok (egy sor = egy parancs, kisbetuvel is jo):
+// Parancsok (egy sor = egy parancs):
 //   AXIS X DEG 30, AXIS Y ADEG -10, SEC   a lepesek sorban, egymas utan
 //   AXIS X DEG 30, AXIS Y ADEG -10, PAR   a lepesek egyszerre (ez az alapertelmezes)
 //      DEG  = elfordulas a mostani celhoz kepest
@@ -12,12 +10,6 @@
 //   SETHOME, SETHOME X   a mostani allas lesz a HOME, flash-be mentve (allo gepnel)
 //   RESET                folytatas az E-stop felengedese utan
 //   HELP                 sugo
-//
-// A program harom reszbol all:
-//   1. ELOKESZITES      - konstansok, valtozok, setup()
-//   2. SOROS PARANCSOK  - a sor beolvasasa es ertelmezese
-//   3. VEGREHAJTAS      - a parancsok vegrehajtasa, a szervok mozgatasa, E-stop
-// A vegen a loop() koti ossze a reszeket.
 
 #include <Wire.h>
 #include <Adafruit_PWMServoDriver.h>
@@ -30,11 +22,11 @@
 // --- Labak es I2C cimek ---
 const int PIN_SDA   = 21;     // I2C adat
 const int PIN_SCL   = 22;     // I2C orajel
-const int PIN_ESTOP = 27;     // E-stop: NC gomb a GND-re, megnyomva HIGH
+const int PIN_ESTOP = 27;     // E-stop:
 const int PIN_OE    = 25;     // PCA9685 kimenet-engedelyezes: HIGH = tiltva
 
 const int CIM_PCA9685 = 0x40; // szervovezerlo
-const int CIM_MUX     = 0x71; // I2C multiplexer (A0 = 3,3 V)
+const int CIM_MUX     = 0x71; // I2C multiplexer
 const int CIM_AS5600  = 0x36; // magneses enkoder
 
 // --- Beallitasok ---
@@ -77,7 +69,7 @@ Adafruit_PWMServoDriver pwm = Adafruit_PWMServoDriver(CIM_PCA9685);
 Preferences flash;
 
 void setup() {
-  // Amig minden be nincs allitva, a szervok nem kapnak jelet.
+  
   pinMode(PIN_OE, OUTPUT);
   digitalWrite(PIN_OE, HIGH);
   pinMode(PIN_ESTOP, INPUT_PULLUP);
@@ -122,7 +114,7 @@ void setup() {
 // 2. SOROS PARANCSOK: beolvasas es ertelmezes
 // =============================================================================
 
-// Beolvas egy sort, es meghivja a hozza tartozo vegrehajto fuggvenyt.
+// Beolvas egy sort, es meghivja a fuggvenyt.
 void sorFeldolgoz() {
   String sor = Serial.readStringUntil('\n');
   sor.trim();                 // szokozok es sorvege le
@@ -412,11 +404,11 @@ void estopFigyel() {
 // FOCIKLUS: 
 // =============================================================================
 void loop() {
-  estopFigyel();                                 // 3. resz: E-stop figyelese
+  estopFigyel();                                 
 
-  if (Serial.available() > 0) sorFeldolgoz();    // 2. resz: parancs beolvasasa
+  if (Serial.available() > 0) sorFeldolgoz();    
 
-  if (millis() - utolsoUtem >= UTEM_MS) {        // 3. resz: 20 ms-onkent mozgas
+  if (millis() - utolsoUtem >= UTEM_MS) {        
     utolsoUtem = utolsoUtem + UTEM_MS;
     mozgasUtem();
   }
